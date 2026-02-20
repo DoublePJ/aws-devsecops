@@ -1,0 +1,31 @@
+config:
+  name: user-service
+  namespace: application
+  replicas: 2
+  vaultpath: console/user-service
+  vault: false
+  
+image:
+  repository: 708424747404.dkr.ecr.ap-southeast-7.amazonaws.com/project-a/user-service
+  tag: develop-1eee032a
+
+imagePullSecrets: 
+  name: aws-registry
+  
+service:
+  type: NodePort
+  port: 8083
+
+env:
+  env: staging
+  envFromSecret: env-secrets
+  envFromSecretUse: false
+  env_config:
+    - name: URL_MONITOR
+      value: tracing.svc.domain.com
+    - name: Value2
+      value: Value2
+
+ingresPrivate: true
+ingresPrivateConfig:
+  DomainName: user-service.nonprd.domain.com

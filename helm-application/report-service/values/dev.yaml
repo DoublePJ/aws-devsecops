@@ -1,0 +1,31 @@
+config:
+  name: creport-service
+  namespace: application
+  replicas: 2
+  vaultpath: console/report-service
+  vault: false
+  
+image:
+  repository: 708424747404.dkr.ecr.ap-southeast-7.amazonaws.com/project-a/report-service
+  tag: develop-c6af92e5
+
+imagePullSecrets: 
+  name: aws-registry
+  
+service:
+  type: NodePort
+  port: 8081
+
+env:
+  env: staging
+  envFromSecret: env-secrets
+  envFromSecretUse: false
+  env_config:
+    - name: URL_MONITOR
+      value: tracing.svc.domain.com
+    - name: URL_USER_SERVICE
+      value: http://user-service.nonprd.domain.com/step3
+
+ingresPrivate: true
+ingresPrivateConfig:
+  DomainName: report-service.nonprd.domain.com

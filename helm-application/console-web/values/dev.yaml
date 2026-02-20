@@ -1,0 +1,31 @@
+config:
+  name: console-web
+  namespace: application
+  replicas: 2
+  vaultpath: console/console-service
+  vault: false
+  
+image:
+  repository: 708424747404.dkr.ecr.ap-southeast-7.amazonaws.com/project-a/console-web
+  tag: develop-410139c3
+
+imagePullSecrets: 
+  name: aws-registry
+  
+service:
+  type: NodePort
+  port: 80
+
+env:
+  env: staging
+  envFromSecret: env-secrets
+  envFromSecretUse: false
+  env_config:
+    - name: Value1
+      value: Value1
+    - name: Value2
+      value: Value2
+
+ingresPrivate: true
+ingresPrivateConfig:
+  DomainName: console-web.nonprd.domain.com
