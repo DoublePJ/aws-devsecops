@@ -18,11 +18,6 @@ services:
       - sonarqube_extensions:/opt/sonarqube/extensions
       - sonarqube_logs:/opt/sonarqube/logs
     restart: always
-    logging:
-      driver: "json-file"
-      options:
-        max-file: 5
-        max-size: 50m
     networks:
       - sonarqube_network
 
@@ -38,11 +33,6 @@ services:
       - postgresql:/var/lib/postgresql
       - postgresql_data:/var/lib/postgresql/data
     restart: always
-    logging:
-      driver: "json-file"
-      options:
-        max-file: 5
-        max-size: 50m
     networks:
       - sonarqube_network
 
