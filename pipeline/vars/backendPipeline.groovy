@@ -142,18 +142,21 @@ def call() {
     stage('Set Tags Name') {
         if (env.BRANCH_NAME == 'develop' || env.GIT_TAG || BRANCH_NAME ==~ /^v-\d+\.\d+\.\d+$/ ) {
             sh 'echo ${IMAGE_NAME}:${TAG}'
+            sh "docker build -t ${IMAGE_NAME}:${TAG} ."
         }
     }
 
     stage('Build') {
         if (env.BRANCH_NAME == 'develop' || env.GIT_TAG || BRANCH_NAME ==~ /^v-\d+\.\d+\.\d+$/  ) {
             withCredentials([
-                file(credentialsId: DOCKER_CREDENTIALS_ID, variable: 'GCR_KEY'),
-                string(credentialsId: 'NPM_TOKEN', variable: 'NPM_TOKEN')
-            ]) {
-                sh "cat $GCR_KEY | docker login -u _json_key --password-stdin $REGISTORY_URL"
-                sh "docker build --build-arg NPM_TOKEN=${NPM_TOKEN} -t ${IMAGE_NAME}:${TAG} -f ${DOCKERFILE} ."
-            }
+                [$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'AWS_CREDENTIALS_ID'],
+                string(credentialsId: 'AWS_REGION', variable: 'AWS_REGION'),
+                string(credentialsId: 'AWS_ACCOUNT_ID', variable: 'AWS_ACCOUNT_ID'),
+               ]){
+                 sh '''
+                 aws ecr get-login-password --region ${AWS_REGION} | docker login --username AWS --password-stdin ${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com 
+                 '''
+               }
         }
     }
 
@@ -183,28 +186,13 @@ def call() {
 
     stage('Push') {
         if (env.BRANCH_NAME == 'develop' || env.GIT_TAG || BRANCH_NAME ==~ /^v-\d+\.\d+\.\d+$/  ) {
-            withCredentials([file(credentialsId: DOCKER_CREDENTIALS_ID, variable: 'GCR_KEY')]) {
-                sh "cat $GCR_KEY | docker login -u _json_key --password-stdin $REGISTORY_URL"
-                sh "docker push ${IMAGE_NAME}:${TAG}"
-            }
+             sh "docker push ${env.IMAGES_NAME}"
         }
     }
 
     stage('Remove Images') {
         if (env.BRANCH_NAME == 'develop' || env.GIT_TAG || BRANCH_NAME ==~ /^v-\d+\.\d+\.\d+$/  ) {
             sh "docker rmi -f ${IMAGE_NAME}:${TAG}"
-        }
-    }
-
-    stage('change version') {
-        if (env.BRANCH_NAME == 'develop' || env.GIT_TAG || BRANCH_NAME ==~ /^v-\d+\.\d+\.\d+$/ ) {
-            withCredentials([string(credentialsId: 'GITLAB_TOKEN', variable: 'GITLAB_TOKEN')]) {
-                sh """
-                    rm -rf helm-application template-helm
-                    git clone https://:${GITLAB_TOKEN}@gitlab.com/platform-team/helm-application.git
-                    cd $WORKSPACE/helm-application && chmod +x ./build-jenkins.sh && ./build-jenkins.sh '$WORKSPACE' '$WORKSPACE/helm-application' ${IMAGE_NAME} $PROJECT_NAME
-                """
-            }
         }
     }
 
