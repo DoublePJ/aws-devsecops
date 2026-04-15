@@ -511,6 +511,48 @@ kubectl create secret docker-registry aws-registry \
   -n application
 ```
 
+> ⚠️ ECR Token หมดอายุทุก **12 ชั่วโมง** — ต้อง auto-refresh ด้วย CronJob (ดู Step 5.4.1)
+
+#### 5.4.1 Deploy ECR Token Refresher (Auto-refresh ทุก 6 ชั่วโมง)
+
+Helm chart อยู่ที่ `helm-application/ecr-token-refresher/`
+
+```
+ecr-token-refresher/
+├── Chart.yaml
+├── templates/
+│   ├── serviceaccount.yaml   — ServiceAccount สำหรับ CronJob
+│   ├── rbac.yaml             — Role + RoleBinding (สิทธิ์จัดการ Secret)
+│   └── cronjob.yaml          — CronJob รัน aws ecr get-login-password ทุก 6 ชั่วโมง
+└── values/
+    └── dev.yaml              — region, accountId, namespace, secretName
+```
+
+แก้ไข `values/dev.yaml` ก่อน deploy:
+```yaml
+namespace: application
+secretName: aws-registry
+schedule: "0 */6 * * *"
+
+aws:
+  region: <region>
+  accountId: "<account-id>"
+```
+
+Deploy:
+```bash
+helm install ecr-token-refresher helm-application/ecr-token-refresher \
+  -f helm-application/ecr-token-refresher/values/dev.yaml
+
+# รัน Job ครั้งแรกทันที ไม่ต้องรอ schedule
+kubectl create job --from=cronjob/ecr-token-refresher ecr-refresh-now -n application
+
+# ตรวจสอบ
+kubectl get cronjob -n application
+kubectl get jobs -n application
+kubectl logs job/ecr-refresh-now -n application
+```
+
 ### 5.5 Connect GitLab Repo ใน ArgoCD
 ```
 ArgoCD UI → Settings → Repositories → Connect Repo

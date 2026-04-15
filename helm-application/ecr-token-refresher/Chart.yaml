@@ -1,0 +1,5 @@
+apiVersion: v2
+name: ecr-token-refresher
+description: CronJob to auto-refresh AWS ECR docker pull secret every 6 hours
+type: application
+version: 0.0.1

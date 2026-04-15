@@ -1,0 +1,39 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: ecr-token-refresher
+  namespace: {{ .Values.namespace }}
+spec:
+  schedule: {{ .Values.schedule | quote }}
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          serviceAccountName: ecr-token-refresher
+          restartPolicy: Never
+          containers:
+            - name: refresher
+              image: amazon/aws-cli:latest
+              env:
+                - name: AWS_REGION
+                  value: {{ .Values.aws.region | quote }}
+                - name: AWS_ACCOUNT_ID
+                  value: {{ .Values.aws.accountId | quote }}
+                - name: SECRET_NAME
+                  value: {{ .Values.secretName | quote }}
+                - name: NAMESPACE
+                  value: {{ .Values.namespace | quote }}
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  TOKEN=$(aws ecr get-login-password --region ${AWS_REGION})
+                  kubectl create secret docker-registry ${SECRET_NAME} \
+                    --docker-server=${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com \
+                    --docker-username=AWS \
+                    --docker-password="${TOKEN}" \
+                    --namespace=${NAMESPACE} \
+                    --dry-run=client -o yaml | kubectl apply -f -
+                  echo "ECR token refreshed at $(date)"

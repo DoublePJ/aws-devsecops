@@ -1,0 +1,7 @@
+namespace: application
+secretName: aws-registry
+schedule: "0 */6 * * *"   # refresh ทุก 6 ชั่วโมง (ECR token หมดอายุทุก 12 ชั่วโมง)
+
+aws:
+  region: ap-southeast-7
+  accountId: "708424747404"
