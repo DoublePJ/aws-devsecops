@@ -7,12 +7,14 @@
 - 💻 **Compute** – เครื่องเซิร์ฟเวอร์หรือ VM ที่ใช้ประมวลผล  
 
 
-> 🔎 เราจะใช้ **Amazon Web Services (AWS)** เป็นหลัก และมีภาพ Diagram Infra ประกอบ (อยู่ในโฟลเดอร์ `image/`)
-![image description](/image/infra.png)
+> 🔎 เราจะใช้ **Amazon Web Services (AWS)** เป็นหลัก และมีภาพ Diagram ประกอบทั้งหมดอยู่ในโฟลเดอร์ `images/`
 
+### 🗺️ Infrastructure Diagram
+![Infrastructure Diagram](images/infra_diagram.png)
 
-  username: "pritunl"
-  password: "h5s4lX5GSVtJ"
+### 🔄 CI/CD Pipeline Diagram
+![Pipeline Diagram](images/pipeline_diagram.png)
+
 
 ### 2. ติดตั้ง Software
 VPN
