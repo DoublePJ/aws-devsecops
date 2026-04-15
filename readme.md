@@ -7,7 +7,7 @@
 - 💻 **Compute** – เครื่องเซิร์ฟเวอร์หรือ VM ที่ใช้ประมวลผล  
 
 
-> 🔎 เราจะใช้ **Google Cloud Platform (GCP)** เป็นหลัก และมีภาพ Diagram Infra ประกอบ (อยู่ในโฟลเดอร์ `image/`)
+> 🔎 เราจะใช้ **Amazon Web Services (AWS)** เป็นหลัก และมีภาพ Diagram Infra ประกอบ (อยู่ในโฟลเดอร์ `image/`)
 ![image description](/image/infra.png)
 
 
@@ -190,7 +190,7 @@ kubectl get pods --namespace vault-infra
 
 ```
 
-Install Prometheus and Grafana on gke
+Install Prometheus and Grafana on eks
 ```
 kubectl create namespace monitoring
 helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
@@ -233,14 +233,404 @@ helm install nginx-ingress-public ingress-nginx/ingress-nginx \
   --set controller.ingressClass=nginx \
   --set controller.metrics.serviceMonitor.enabled=true \
   --set controller.metrics.serviceMonitor.additionalLabels.release="prometheus-operator" \
-  --set controller.service.annotations."cloud\.google\.com/load-balancer-type"="External"
+  --set controller.service.annotations."service\.beta\.kubernetes\.io/aws-load-balancer-type"="external"
 
 ```
-Create secret
+Create secret (AWS ECR)
 ```
-kubectl create secret docker-registry gcr-json-key \
-  --docker-server=https://asia-southeast1-docker.pkg.dev \
-  --docker-username=_json_key \
-  --docker-password="$(cat key.json)" \
-  --docker-email=gitlab-ci@xxxx.iam.gserviceaccount.com -n application
+kubectl create secret docker-registry ecr-registry-key \
+  --docker-server=https://<account-id>.dkr.ecr.<region>.amazonaws.com \
+  --docker-username=AWS \
+  --docker-password="$(aws ecr get-login-password --region <region>)" \
+  --docker-email=<your-email> -n application
+```
+
+---
+
+## 🗺️ ขั้นตอนการ Deploy ทั้งระบบ (End-to-End)
+
+```
+[Developer] → GitLab (private) → Jenkins (CI/CD) → ECR (Image) → ArgoCD → EKS
+                                                                              ↑
+[Route53] → VPN / Internal Tools (svc.domain.com)                            |
+[Route53] → nonprd.domain.com → Ingress-NGINX (EKS nonprd)                   |
+[Route53] → *.domain.com → Kong API Gateway → EKS                            |
+```
+
+---
+
+## 📐 Step 1: สร้าง Infrastructure ด้วย Terraform
+
+> โครงสร้าง VPC: `internal (10.20.0.0/16)` ↔ VPC Peering ↔ `nonprd (10.30.0.0/16)`
+
+### 1.1 สร้าง Network (Internal VPC)
+```bash
+cd infra/network/internal
+terraform init
+terraform plan
+terraform apply
+```
+
+### 1.2 สร้าง Network (NonPrd VPC)
+```bash
+cd infra/network/nonprd
+terraform init
+terraform plan
+terraform apply
+```
+
+### 1.3 สร้าง VPC Peering (Internal ↔ NonPrd)
+```bash
+cd infra/network/peering
+terraform init
+terraform plan
+terraform apply
+```
+
+### 1.4 สร้าง Servers (Internal VPC)
+```bash
+# VPN Server (Pritunl) — Public IP, port 1194/UDP, 80, 443
+cd infra/server/internal/vpn
+terraform init && terraform apply
+
+# Jenkins CI/CD Server — port 8080, 80, 443
+cd infra/server/internal/jenkins
+terraform init && terraform apply
+
+# Tool Server (SonarQube, Monitoring) — port 80, 443, 3000, 4318
+cd infra/server/internal/tool
+terraform init && terraform apply
+
+# Kong API Gateway Server — port 80, 443 (admin: 8001-8002 internal only)
+cd infra/server/internal/gateway
+terraform init && terraform apply
+```
+
+### 1.5 สร้าง EKS Cluster (NonPrd)
+```bash
+cd infra/server/nonprd/eks-nonprd
+terraform init
+terraform plan
+terraform apply
+```
+
+### 1.6 สร้าง Bastion / Shell Server (NonPrd)
+```bash
+cd infra/server/nonprd/shell
+terraform init && terraform apply
+```
+
+---
+
+## 🔧 Step 2: ติดตั้ง Software บน Servers
+
+### 2.1 VPN (Pritunl) — บน VPN Server
+ดูขั้นตอนติดตั้งที่ **หัวข้อ 2 → VPN** ด้านบน
+
+### 2.2 Jenkins + Docker + Trivy — บน Jenkins Server
+ดูขั้นตอนติดตั้งที่ **หัวข้อ 2 → Jenkins** ด้านบน
+
+เพิ่มเติม: ติดตั้ง AWS CLI
+```bash
+curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
+unzip awscliv2.zip
+sudo ./aws/install
+aws --version
+```
+
+ติดตั้ง kubectl
+```bash
+curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+sudo install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl
+kubectl version --client
+```
+
+### 2.3 SonarQube + Monitoring (Grafana/Loki/Tempo) — บน Tool Server
+```bash
+# SonarQube
+cd tool/sonaqube
+docker network create sonarqube
+sudo sysctl -w vm.max_map_count=262144
+docker compose up -d
+
+# Observability Stack (Grafana + Loki + Tempo + Prometheus)
+cd tool/observability
+docker compose up -d
+```
+
+### 2.4 Kong API Gateway — บน Gateway Server
+ดูขั้นตอนติดตั้งที่ `tool/api-gateway/Readme.md`
+
+### 2.5 GitLab (Self-hosted) — บน Tool Server หรือ Server แยก
+```bash
+docker run --detach \
+  --hostname gitlab.svc.domain.com \
+  --publish 443:443 --publish 80:80 --publish 2222:22 \
+  --name gitlab \
+  --restart always \
+  --volume /srv/gitlab/config:/etc/gitlab \
+  --volume /srv/gitlab/logs:/var/log/gitlab \
+  --volume /srv/gitlab/data:/var/opt/gitlab \
+  gitlab/gitlab-ee:latest
+```
+
+---
+
+## 🌐 Step 3: ตั้งค่า Route53
+
+> Pattern ของ domain:
+> - `svc.domain.com` → Internal tools (VPN server public IP)
+> - `nonprd.domain.com` → EKS NonPrd (Load Balancer)
+> - `prd.domain.com` → EKS Prd (Load Balancer)
+> - `*.domain.com` → Kong API Gateway (public)
+
+### 3.1 Hosted Zone
+```
+สร้าง Hosted Zone ใน Route53: domain.com
+```
+
+### 3.2 A / CNAME Records สำหรับ Internal Tools (ชี้ไป VPN Server Public IP)
+```
+argocd.nonprd.svc.domain.com   → A → <VPN/Tool Server Public IP>
+sonar.svc.domain.com           → A → <Tool Server Public IP>
+grafana.svc.domain.com         → A → <Tool Server Public IP>
+gitlab.svc.domain.com          → A → <Tool Server Public IP>
+jenkins.svc.domain.com         → A → <Jenkins Server Public IP>
+vault.svc.domain.com           → A → <Tool Server Public IP>
+tracing.svc.domain.com         → A → <Tool Server Public IP>
+```
+
+### 3.3 CNAME Records สำหรับ EKS (ชี้ไป NLB ของ Ingress-NGINX)
+```bash
+# หลังจาก deploy ingress-nginx แล้ว ดึง External DNS ของ NLB
+kubectl get svc -n kube-system nginx-ingress-public-ingress-nginx-controller
+
+# สร้าง record ใน Route53
+*.nonprd.domain.com   → CNAME → <NLB DNS ของ EKS nonprd>
+```
+
+### 3.4 CNAME Records สำหรับ Kong API Gateway
+```
+*.domain.com   → A → <Kong Gateway Server Public IP>
+```
+
+---
+
+## 🦊 Step 4: นำ Code ขึ้น GitLab และเขียน Pipeline
+
+### 4.1 Push Code ขึ้น GitLab (Private Repo)
+```bash
+git remote add origin https://gitlab.svc.domain.com/<group>/<repo>.git
+git push -u origin develop
+```
+
+### 4.2 ตั้งค่า Jenkins Shared Library
+ใน Jenkins → Manage Jenkins → Configure System → Global Pipeline Libraries
+```
+Name:     jenkinslib
+URL:      https://gitlab.svc.domain.com/<group>/jenkins-shared-library.git
+Branch:   main
+```
+
+### 4.3 สร้าง Jenkins Credentials ที่จำเป็น
+
+| Credential ID | Type | ค่า |
+|---|---|---|
+| `AWS_CREDENTIALS_ID` | AWS Credentials | Access Key / Secret Key |
+| `AWS_REGION` | Secret Text | `ap-southeast-7` |
+| `AWS_ACCOUNT_ID` | Secret Text | `<aws-account-id>` |
+| `SONAR_TOKEN` | Secret Text | Token จาก SonarQube |
+
+### 4.4 ตั้งค่า Jenkins Global Environment Variables
+ใน Jenkins → Manage Jenkins → Configure System → Global properties → Environment variables
+```
+SONAR_HOST_URL  = https://sonar.svc.domain.com
+NAME_REGISTRY   = <account-id>.dkr.ecr.<region>.amazonaws.com/<project>
+DOMAIN_NONPRD   = https://api.nonprd.domain.com/openapi.json
+```
+
+### 4.5 สร้าง ECR Repository ใน AWS
+```bash
+aws ecr create-repository --repository-name <project>/api-service --region <region>
+aws ecr create-repository --repository-name <project>/user-service --region <region>
+aws ecr create-repository --repository-name <project>/report-service --region <region>
+aws ecr create-repository --repository-name <project>/console-web --region <region>
+```
+
+### 4.6 สร้าง Jenkins Pipeline Job
+```
+Jenkins → New Item → Pipeline
+Pipeline Definition: Pipeline script from SCM
+SCM: Git → URL: https://gitlab.svc.domain.com/<group>/<repo>.git
+Credentials: gitlab-credentials
+Script Path: application/<service>/Jenkinsfile
+```
+
+---
+
+## 🚀 Step 5: Deploy ขึ้น EKS ด้วย ArgoCD
+
+### 5.1 Connect kubectl กับ EKS
+```bash
+aws eks update-kubeconfig --region <region> --name eks-nonprd
+kubectl get nodes
+```
+
+### 5.2 ติดตั้ง ArgoCD บน EKS
+```bash
+kubectl create namespace argocd
+kubectl apply -n argocd -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
+
+# ดึง Admin Password
+kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath="{.data.password}" | base64 -d; echo
+```
+
+### 5.3 Apply Ingress สำหรับ Tools
+```bash
+# ArgoCD
+kubectl apply -f ingrees/nonprd/argocd/ingress.yml
+
+# Monitoring
+kubectl apply -f ingrees/nonprd/monitor/prometheus.yml
+kubectl apply -f ingrees/nonprd/monitor/loki.yml
+
+# Vault
+kubectl apply -f ingrees/nonprd/vault/ingress.yml
+```
+
+### 5.4 สร้าง ECR Pull Secret บน EKS
+```bash
+kubectl create namespace application
+
+kubectl create secret docker-registry aws-registry \
+  --docker-server=<account-id>.dkr.ecr.<region>.amazonaws.com \
+  --docker-username=AWS \
+  --docker-password="$(aws ecr get-login-password --region <region>)" \
+  -n application
+```
+
+### 5.5 Connect GitLab Repo ใน ArgoCD
+```
+ArgoCD UI → Settings → Repositories → Connect Repo
+URL: https://gitlab.svc.domain.com/<group>/helm-application.git
+Type: HTTPS
+Username/Password: gitlab credentials
+```
+
+### 5.6 สร้าง ArgoCD Application (ตัวอย่าง api-service)
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: api-service-nonprd
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://gitlab.svc.domain.com/<group>/helm-application.git
+    targetRevision: main
+    path: api-service
+    helm:
+      valueFiles:
+        - values/dev.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: application
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+```
+
+### 5.7 Sync Application
+```bash
+argocd app sync api-service-nonprd
+kubectl get pods -n application
+```
+
+---
+
+## ✅ Step 6: ทดสอบผ่าน Route53
+
+### 6.1 ตรวจสอบ DNS
+```bash
+# ทดสอบ domain resolve ถูกต้อง
+nslookup api.nonprd.domain.com
+dig api.nonprd.domain.com
+
+# ทดสอบ HTTP response
+curl -I https://api.nonprd.domain.com/health
+curl -I https://console.nonprd.domain.com
+```
+
+### 6.2 ตรวจสอบ Ingress บน EKS
+```bash
+kubectl get ingress -n application
+kubectl describe ingress -n application
+
+# ดู NLB External IP
+kubectl get svc -n kube-system | grep nginx
+```
+
+### 6.3 ตรวจสอบ Logs
+```bash
+kubectl logs -n application deployment/api-service --tail=50
+kubectl logs -n application deployment/console-web --tail=50
+```
+
+---
+
+## 🌍 Step 7: เปิด Public ผ่าน Kong API Gateway
+
+### 7.1 ตั้งค่า Kong Service (ชี้ไป EKS NonPrd)
+```bash
+# สร้าง Service ใน Kong (ชี้ไป internal NLB ของ EKS)
+curl -i -X POST http://kong.svc.domain.com:8001/services \
+  --data name=api-service \
+  --data url=http://api.nonprd.domain.com
+
+# สร้าง Route
+curl -i -X POST http://kong.svc.domain.com:8001/services/api-service/routes \
+  --data "hosts[]=api.domain.com" \
+  --data "paths[]=/api"
+```
+
+### 7.2 เปิด Plugin Security บน Kong
+```bash
+# Rate Limiting
+curl -i -X POST http://kong.svc.domain.com:8001/services/api-service/plugins \
+  --data name=rate-limiting \
+  --data config.minute=100 \
+  --data config.policy=local
+
+# JWT Authentication
+curl -i -X POST http://kong.svc.domain.com:8001/services/api-service/plugins \
+  --data name=jwt
+
+# CORS
+curl -i -X POST http://kong.svc.domain.com:8001/services/api-service/plugins \
+  --data name=cors \
+  --data config.origins=https://*.domain.com
+```
+
+### 7.3 ทดสอบ Public Domain
+```bash
+# ทดสอบเข้าผ่าน Kong API Gateway
+curl -I https://api.domain.com/api/health
+
+# ทดสอบ console web
+curl -I https://console.domain.com
+```
+
+### 7.4 Route53 Records สุดท้าย (สรุป)
+```
+Wildcard Public:
+  *.domain.com         → A → <Kong Gateway Public IP>
+
+NonPrd:
+  *.nonprd.domain.com  → CNAME → <EKS NonPrd NLB DNS>
+
+Internal Tools:
+  *.svc.domain.com     → A → <Tool/VPN Server Public IP>
+  jenkins.svc.domain.com → A → <Jenkins Server Public IP>
 ```
